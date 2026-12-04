@@ -23,6 +23,7 @@
 #include "Player.h"
 #include "PlayerCommand.h"
 #include "RBAC.h"
+#include "SpellHistory.h"
 #include <vector>
 
 using namespace Acore::ChatCommands;
@@ -341,7 +342,7 @@ public:
     {
         return ForEachGroupMember(handler, target, [handler](Player* member)
         {
-            member->RemoveAllSpellCooldown();
+            member->GetSpellHistory()->ResetAllCooldowns();
             handler->PSendSysMessage(LANG_REMOVEALL_COOLDOWN, handler->GetNameLink(member));
         });
     }
