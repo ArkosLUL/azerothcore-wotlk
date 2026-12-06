@@ -18,6 +18,7 @@
 #include "AreaDefines.h"
 #include "Chat.h"
 #include "Containers.h"
+#include "Group.h"
 #include "InstanceMapScript.h"
 #include "InstanceSaveMgr.h"
 #include "InstanceScript.h"
@@ -31,6 +32,7 @@
 #include "Transport.h"
 #include "TransportMgr.h"
 #include "World.h"
+#include "WorldSession.h"
 #include "WorldState.h"
 #include "WorldStateDefines.h"
 #include "WorldStatePackets.h"
@@ -1335,8 +1337,36 @@ public:
             });
         }
 
+        static bool IsRealPlayer(Player const* player)
+        {
+            return player && player->GetSession() && !player->GetSession()->IsSocketClosed();
+        }
+
+        bool RaidHasRealPlayer() const
+        {
+            for (auto const& itr : instance->GetPlayers())
+            {
+                Player const* player = itr.GetSource();
+                if (!player)
+                    continue;
+
+                if (IsRealPlayer(player))
+                    return true;
+
+                if (Group const* group = player->GetGroup())
+                    for (GroupReference const* member = group->GetFirstMember(); member; member = member->next())
+                        if (IsRealPlayer(member->GetSource()))
+                            return true;
+            }
+
+            return false;
+        }
+
         void CountLichKingKillForIccBuff()
         {
+            if (!RaidHasRealPlayer())
+                return;
+
             time_t const lockoutReset = sInstanceSaveMgr->GetResetTimeFor(instance->GetId(), instance->GetDifficulty());
             if (!sWorldState->CountIccLichKingKill(uint32(lockoutReset)))
                 return;

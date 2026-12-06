@@ -4818,6 +4818,8 @@ ICC.Buff.Horde    = 73822
 #        Description: Grow the ICC buff with Lich King kills instead of using the fixed spells above.
 #                     It starts at 5% and goes up by 5% for each raid lockout in which the Lich King
 #                     is killed on the server (any difficulty, counted once per lockout), up to 30%.
+#                     A kill counts only when someone in the raid is connected with a game client,
+#                     so a raid of bots alone doesn't raise it.
 #                     The level is kept in characters.worldstates: entry 20009 holds the level
 #                     (0 = 5% ... 5 = 30%), entry 20010 the lockout of the last counted kill.
 #                     Edit them only while the server is stopped.
