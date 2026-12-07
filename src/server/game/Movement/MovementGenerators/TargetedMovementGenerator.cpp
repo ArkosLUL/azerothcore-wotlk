@@ -309,6 +309,10 @@ bool ChaseMovementGenerator<T>::DoUpdate(T* owner, uint32 time_diff)
             cOwner->SetCannotReachTarget();
 
         MovementInform(owner);
+
+        // MovementInform runs the script, which can remove the target (a totem whose shaman it just killed)
+        if (!GetTarget() || !GetTarget()->IsInWorld() || !owner->IsInMap(GetTarget()))
+            return true;
     }
 
     if (cOwner)
