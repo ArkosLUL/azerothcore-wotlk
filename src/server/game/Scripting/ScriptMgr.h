@@ -492,6 +492,7 @@ public: /* PlayerScript */
     void OnPlayerGetTrainerSpellState(Player const* player, uint32 trainerId, uint32 spellId, Trainer::SpellState& state);
     void OnPlayerAfterTrainSpell(Player* player, Creature* trainer, uint32 spellId);
     void OnEnvironmentalDamage(Player* player, EnviromentalDamage type, uint32 damage);
+    void OnPlayerGetQuestMinLevel(Player const* player, Quest const* quest, uint32& minLevel);
 
     // Anti cheat
     void AnticheatSetCanFlybyServer(Player* player, bool apply);

@@ -1014,6 +1014,12 @@ void ScriptMgr::OnEnvironmentalDamage(Player* player, EnviromentalDamage type, u
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_ENVIRONMENTAL_DAMAGE, script->OnEnvironmentalDamage(player, type, damage));
 }
 
+void ScriptMgr::OnPlayerGetQuestMinLevel(Player const* player, Quest const* quest, uint32& minLevel)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_GET_QUEST_MIN_LEVEL,
+        script->OnPlayerGetQuestMinLevel(player, quest, minLevel));
+}
+
 PlayerScript::PlayerScript(char const* name, std::vector<uint16> enabledHooks)
     : ScriptObject(name, PLAYERHOOK_END)
 {
