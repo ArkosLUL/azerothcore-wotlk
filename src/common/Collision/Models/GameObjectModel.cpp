@@ -102,6 +102,12 @@ void LoadGameObjectModelList(std::string const& dataPath)
     LOG_INFO("server.loading", " ");
 }
 
+std::string const* GetGameObjectModelName(uint32 displayId)
+{
+    ModelList::const_iterator it = model_list.find(displayId);
+    return it != model_list.end() ? &it->second.name : nullptr;
+}
+
 bool GameObjectModel::initialize(std::unique_ptr<GameObjectModelOwnerBase> modelOwner, std::string const& dataPath)
 {
     ModelList::const_iterator it = model_list.find(modelOwner->GetDisplayId());

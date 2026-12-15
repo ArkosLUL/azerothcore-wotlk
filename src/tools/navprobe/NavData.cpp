@@ -23,7 +23,9 @@
 #include "MapTree.h"
 #include "ModelIgnoreFlags.h"
 #include "StringFormat.h"
+#include "VMapDefinitions.h"
 #include "VMapMgr2.h"
+#include "WorldModel.h"
 #include <G3D/Vector3.h>
 #include <G3D/g3dmath.h>
 #include <algorithm>
@@ -93,6 +95,40 @@ namespace
             out[i] = float(raw[i]) * multiplier + base;
 
         return true;
+    }
+
+    constexpr uint32 PLACED_PHASE_MASK = 1;
+
+    class PlacedGameObjectOwner : public GameObjectModelOwnerBase
+    {
+    public:
+        explicit PlacedGameObjectOwner(GameObjectPlacement const& placement) : _placement(placement) { }
+
+        bool IsSpawned() const override { return true; }
+        uint32 GetDisplayId() const override { return _placement.displayId; }
+        uint32 GetPhaseMask() const override { return PLACED_PHASE_MASK; }
+        G3D::Vector3 GetPosition() const override { return G3D::Vector3(_placement.x, _placement.y, _placement.z); }
+        float GetOrientation() const override { return _placement.orientation; }
+        float GetScale() const override { return _placement.scale; }
+        void DebugVisualizeCorner(G3D::Vector3 const& /*corner*/) const override { }
+
+    private:
+        GameObjectPlacement _placement;
+    };
+
+    std::string DescribeModelFailure(uint32 displayId, std::string const& vmapsDir, std::string const& listFile)
+    {
+        std::string const* name = GetGameObjectModelName(displayId);
+        if (!name)
+            return Acore::StringFormat("display id {} is not in {}", displayId, listFile);
+
+        std::string const modelFile = vmapsDir + *name + ".vmo";
+        VMAP::WorldModel model;
+        if (!model.readFile(modelFile))
+            return Acore::StringFormat("display id {}: model file {} failed to load", displayId, modelFile);
+
+        return Acore::StringFormat("display id {}: model {} has zero bounds in {}, so the server skips it too",
+                                   displayId, *name, listFile);
     }
 }
 
@@ -485,6 +521,39 @@ bool HeightData::Load(std::string const& dataDir, uint32 mapId)
     return true;
 }
 
+bool HeightData::PlaceGameObjects(std::vector<GameObjectPlacement> const& placements, std::string& error)
+{
+    std::string const dataPath = _dataDir + "/";
+    std::string const vmapsDir = dataPath + "vmaps/";
+    std::string const listFile = vmapsDir + VMAP::GAMEOBJECT_MODELS;
+
+    std::error_code ec;
+    if (!std::filesystem::exists(listFile, ec))
+    {
+        error = Acore::StringFormat("no gameobject model list at {}", listFile);
+        return false;
+    }
+
+    LoadGameObjectModelList(dataPath);
+
+    for (GameObjectPlacement const& placement : placements)
+    {
+        std::unique_ptr<GameObjectModel> model(
+            GameObjectModel::Create(std::make_unique<PlacedGameObjectOwner>(placement), dataPath));
+        if (!model)
+        {
+            error = DescribeModelFailure(placement.displayId, vmapsDir, listFile);
+            return false;
+        }
+
+        _dynamicTree.insert(*model);
+        _gameObjects.push_back({ placement, std::move(model) });
+    }
+
+    _dynamicTree.balance();
+    return true;
+}
+
 GridTile const* HeightData::TileAt(float x, float y) const
 {
     int gx, gy;
@@ -523,24 +592,34 @@ float HeightData::GetVmapHeight(float x, float y, float z, float maxSearchDist) 
     return height;
 }
 
+float HeightData::GetGameObjectHeight(float x, float y, float z, float maxSearchDist) const
+{
+    return _dynamicTree.getHeight(x, y, z, maxSearchDist, PLACED_PHASE_MASK);
+}
+
 bool HeightData::IsInLineOfSight(float x1, float y1, float z1, float x2, float y2, float z2) const
 {
-    if (!_tree)
-        return true;
-
     // Map::isInLineOfSight guards this, and the tree's own traversal treats a zero-length ray as a
     // miss rather than a trivial hit.
     if (x1 == x2 && y1 == y2 && z1 == z2)
         return true;
 
-    return _tree->isInLineOfSight(VMAP::VMapMgr2::convertPositionToInternalRep(x1, y1, z1),
-                                  VMAP::VMapMgr2::convertPositionToInternalRep(x2, y2, z2),
-                                  VMAP::ModelIgnoreFlags::Nothing);
+    if (_tree && !_tree->isInLineOfSight(VMAP::VMapMgr2::convertPositionToInternalRep(x1, y1, z1),
+                                         VMAP::VMapMgr2::convertPositionToInternalRep(x2, y2, z2),
+                                         VMAP::ModelIgnoreFlags::Nothing))
+        return false;
+
+    return _dynamicTree.isInLineOfSight(x1, y1, z1, x2, y2, z2, PLACED_PHASE_MASK, VMAP::ModelIgnoreFlags::Nothing);
 }
 
 float HeightData::GetMapHeight(float x, float y, float z, bool checkVmap, float maxSearchDist) const
 {
-    // Map::GetHeight, minus GetDynamicTree() - GameObject collision is live server state.
+    return std::max(GetStaticHeight(x, y, z, checkVmap, maxSearchDist),
+                    GetGameObjectHeight(x, y, z, maxSearchDist));
+}
+
+float HeightData::GetStaticHeight(float x, float y, float z, bool checkVmap, float maxSearchDist) const
+{
     float mapHeight = VMAP_INVALID_HEIGHT_VALUE;
     float const gridHeight = GetGridHeight(x, y);
     if (z >= gridHeight - GROUND_HEIGHT_TOLERANCE)

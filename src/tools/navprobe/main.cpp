@@ -19,6 +19,7 @@
 #include "NavData.h"
 #include "NavQuery.h"
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -33,15 +34,21 @@ namespace
     char const* USAGE =
         "navprobe - offline navmesh and height probe\n"
         "\n"
-        "  navprobe --map ID [--data DIR] <command> [flags]\n"
+        "  navprobe --map ID [--data DIR] [--gameobject SPEC]... <command> [flags]\n"
         "\n"
         "Commands:\n"
         "  coverage                       navmesh params, tile counts, .map and vmap presence\n"
         "  point X Y Z                    on-mesh test, snapped Z, full height breakdown\n"
         "  path X1 Y1 Z1 X2 Y2 Z2         PathType mask, poly count, waypoints, length\n"
         "  ring X Y Z RADIUS HEADINGS     pass/fail table around a centre\n"
-        "  los X1 Y1 Z1 X2 Y2 Z2          static line of sight between two points\n"
+        "  los X1 Y1 Z1 X2 Y2 Z2          line of sight between two points\n"
         "  los                            same, reading 6-tuples from stdin, one verdict per line\n"
+        "\n"
+        "Gameobjects (repeatable):\n"
+        "  --gameobject ID,X,Y,Z,O[,S]    place the collision model of display ID at X Y Z with\n"
+        "                                 orientation O and scale S (default 1). point, ring and\n"
+        "                                 los read it for floor and sight the way Map does; path\n"
+        "                                 only for its waypoint Z\n"
         "\n"
         "Profile flags (default: ground player):\n"
         "  --creature                     use the creature branch of CreateFilter\n"
@@ -65,14 +72,46 @@ namespace
         "Every tile on disk is preloaded, so answers are \"reachable in principle\". The server only\n"
         "holds tiles for grids it has loaded, so an in-game .mmap query can legitimately differ.\n"
         "Corridor reuse, raycast mode, the slope gate and liquid are not modelled - see README.md.\n"
-        "Sight is WMO and M2 collision only: GameObject collision is live server state, so a door or a\n"
-        "destructible that blocks in game does not block here.\n";
+        "Gameobject collision is live server state, so only --gameobject models carry a floor or\n"
+        "block sight here, each treated as spawned and ready (a door closed): a door or a\n"
+        "destructible that blocks in game and is not placed does not block here.\n";
 
     bool ParseFloat(char const* s, float& out)
     {
         char* end = nullptr;
         out = std::strtof(s, &end);
         return end && *end == '\0';
+    }
+
+    bool ParseGameObject(std::string const& spec, GameObjectPlacement& out)
+    {
+        std::vector<std::string> fields;
+        std::size_t start = 0;
+        while (true)
+        {
+            std::size_t const comma = spec.find(',', start);
+            fields.push_back(spec.substr(start, comma - start));
+            if (comma == std::string::npos)
+                break;
+
+            start = comma + 1;
+        }
+
+        if (fields.size() != 5 && fields.size() != 6)
+            return false;
+
+        auto const isDigit = [](unsigned char c) { return std::isdigit(c) != 0; };
+        if (fields[0].empty() || !std::all_of(fields[0].begin(), fields[0].end(), isDigit))
+            return false;
+
+        out.displayId = uint32(std::strtoul(fields[0].c_str(), nullptr, 10));
+
+        float* const values[] = { &out.x, &out.y, &out.z, &out.orientation, &out.scale };
+        for (std::size_t i = 1; i < fields.size(); ++i)
+            if (fields[i].empty() || !ParseFloat(fields[i].c_str(), *values[i - 1]))
+                return false;
+
+        return out.scale > 0.0f;
     }
 
     char const* HeightText(float h, char* buf, std::size_t size, char const* absent = "none")
@@ -99,14 +138,52 @@ namespace
         // ring --los-from: the point every generated slot has to be able to see.
         bool haveLosFrom = false;
         float losFrom[3] = { 0.0f, 0.0f, 0.0f };
+        std::vector<GameObjectPlacement> gameObjects;
     };
+
+    void PrintGameObjects(HeightData const& height, bool json)
+    {
+        std::vector<PlacedGameObject> const& placed = height.GameObjects();
+        if (placed.empty())
+            return;
+
+        if (json)
+            printf("  \"gameObjects\": [\n");
+
+        for (std::size_t i = 0; i < placed.size(); ++i)
+        {
+            GameObjectPlacement const& p = placed[i].placement;
+            G3D::AABox const& bounds = placed[i].model->GetBounds();
+            if (json)
+            {
+                printf("    { \"displayId\": %u, \"model\": \"%s\", \"x\": %.3f, \"y\": %.3f, \"z\": %.3f, "
+                       "\"o\": %.3f, \"scale\": %.3f, \"boundsLow\": [%.3f, %.3f, %.3f], "
+                       "\"boundsHigh\": [%.3f, %.3f, %.3f] }%s\n",
+                       p.displayId, placed[i].model->name.c_str(), p.x, p.y, p.z, p.orientation, p.scale,
+                       bounds.low().x, bounds.low().y, bounds.low().z,
+                       bounds.high().x, bounds.high().y, bounds.high().z, i + 1 < placed.size() ? "," : "");
+                continue;
+            }
+
+            printf("gameobject   %u  %s\n", p.displayId, placed[i].model->name.c_str());
+            printf("             at (%.3f, %.3f, %.3f)  o %.3f  scale %.2f\n", p.x, p.y, p.z, p.orientation, p.scale);
+            printf("             bounds (%.1f, %.1f, %.1f) .. (%.1f, %.1f, %.1f)\n",
+                   bounds.low().x, bounds.low().y, bounds.low().z, bounds.high().x, bounds.high().y, bounds.high().z);
+        }
+
+        if (json)
+            printf("  ],\n");
+    }
 
     void PrintHeightBreakdown(HeightData const& height, UnitProfile const& profile, float x, float y, float z,
                               bool json)
     {
-        char b1[32], b2[32], b3[32];
+        char b1[32], b2[32], b3[32], b4[32];
+        bool const placed = !height.GameObjects().empty();
+        float const probeZ = z + std::max(profile.collisionHeight, Z_OFFSET_FIND_HEIGHT);
         float const gridZ = height.GetGridHeight(x, y);
-        float const vmapZ = height.GetVmapHeight(x, y, z + std::max(profile.collisionHeight, Z_OFFSET_FIND_HEIGHT));
+        float const vmapZ = height.GetVmapHeight(x, y, probeZ);
+        float const gameObjectZ = height.GetGameObjectHeight(x, y, probeZ);
         float const mapZ = height.GetMapHeightForUnit(profile, x, y, z);
         float groundZ = INVALID_HEIGHT;
         float const settled = height.UpdateAllowedPositionZ(profile, x, y, z, &groundZ);
@@ -115,6 +192,9 @@ namespace
         {
             printf("  \"terrainZ\": %s,\n", HeightText(gridZ, b1, sizeof(b1), "null"));
             printf("  \"vmapZ\": %s,\n", HeightText(vmapZ, b2, sizeof(b2), "null"));
+            if (placed)
+                printf("  \"gameObjectZ\": %s,\n", HeightText(gameObjectZ, b4, sizeof(b4), "null"));
+
             printf("  \"mapHeight\": %s,\n", HeightText(mapZ, b3, sizeof(b3), "null"));
             printf("  \"updateAllowedPositionZ\": %.3f,\n", settled);
             printf("  \"zDelta\": %.3f,\n", settled - z);
@@ -123,6 +203,9 @@ namespace
 
         printf("  terrain (.map)          %s\n", HeightText(gridZ, b1, sizeof(b1)));
         printf("  vmap (WMO/M2)           %s\n", HeightText(vmapZ, b2, sizeof(b2)));
+        if (placed)
+            printf("  gameobject (placed)     %s\n", HeightText(gameObjectZ, b4, sizeof(b4)));
+
         printf("  Map::GetHeight          %s\n", HeightText(mapZ, b3, sizeof(b3)));
         printf("  UpdateAllowedPositionZ  %.3f  (dz %+.3f)\n", settled, settled - z);
 
@@ -192,6 +275,17 @@ int main(int argc, char** argv)
             }
             opt.haveLosFrom = true;
         }
+        else if (arg == "--gameobject")
+        {
+            GameObjectPlacement placement;
+            char const* spec = next("--gameobject");
+            if (!ParseGameObject(spec, placement))
+            {
+                printf("error: --gameobject %s: expected DISPLAYID,X,Y,Z,O[,SCALE] with a positive scale\n", spec);
+                return 1;
+            }
+            opt.gameObjects.push_back(placement);
+        }
         else if (arg == "--slope-check")
             printf("note: --slope-check is not ported (it needs liquid data); ignoring\n");
         else if (arg.rfind("--", 0) == 0)
@@ -226,6 +320,13 @@ int main(int argc, char** argv)
     HeightData height;
     height.Load(opt.dataDir, opt.mapId);
 
+    std::string placeError;
+    if (!opt.gameObjects.empty() && !height.PlaceGameObjects(opt.gameObjects, placeError))
+    {
+        printf("error: --gameobject: %s\n", placeError.c_str());
+        return 2;
+    }
+
     // `los` reads vmaps only, so a map with no navmesh generated still answers it.
     if (!meshLoaded && opt.command != "coverage" && opt.command != "los")
     {
@@ -239,6 +340,7 @@ int main(int argc, char** argv)
         {
             printf("{\n");
             printf("  \"map\": %u,\n", opt.mapId);
+            PrintGameObjects(height, true);
             printf("  \"navmesh\": %s,\n", meshLoaded ? "true" : "false");
             printf("  \"maxTiles\": %d,\n", mesh.HasParams() ? mesh.Params().maxTiles : 0);
             printf("  \"tileFiles\": %u,\n", mesh.TileFilesFound());
@@ -288,10 +390,16 @@ int main(int argc, char** argv)
                height.VmapFilesFound(), height.HasVmapTree() ? "present" : "MISSING",
                height.VmapTilesLoaded());
 
-        if (!height.HasVmapTree())
+        if (!height.HasVmapTree() && height.GameObjects().empty())
             printf("             ** no vmap tree: WMO/M2 collision is unavailable, so ground height\n"
                    "                comes from the raw .map surface alone, and `los` has nothing to\n"
                    "                block with - every ray reads as clear **\n");
+        else if (!height.HasVmapTree())
+            printf("             ** no vmap tree: WMO/M2 collision is unavailable, so ground height\n"
+                   "                comes from the raw .map surface and the placed gameobjects alone,\n"
+                   "                and only those gameobjects block `los` **\n");
+
+        PrintGameObjects(height, false);
 
         for (std::string const& warning : mesh.Warnings())
             printf("warning      %s\n", warning.c_str());
@@ -323,6 +431,7 @@ int main(int argc, char** argv)
         {
             printf("{\n");
             printf("  \"map\": %u,\n", opt.mapId);
+            PrintGameObjects(height, true);
             printf("  \"x\": %.3f, \"y\": %.3f, \"z\": %.3f,\n", p.x, p.y, p.z);
             printf("  \"grid\": [%d, %d],\n", gx, gy);
             printf("  \"haveTile\": %s,\n", haveTile ? "true" : "false");
@@ -340,9 +449,9 @@ int main(int argc, char** argv)
         }
 
         printf("map %03u  point (%.3f, %.3f, %.3f)  grid [%d,%d]\n", opt.mapId, p.x, p.y, p.z, gx, gy);
-        printf("profile      %s\n\n", opt.profile.Describe().c_str());
-
-        printf("navmesh\n");
+        printf("profile      %s\n", opt.profile.Describe().c_str());
+        PrintGameObjects(height, false);
+        printf("\nnavmesh\n");
         printf("  tile loaded           %s\n", haveTile ? "yes" : "NO");
         if (!haveTile)
             printf("  -> CalculatePath short-circuits to BuildShortcut here\n");
@@ -358,10 +467,10 @@ int main(int argc, char** argv)
         printf("\nheight\n");
         PrintHeightBreakdown(height, opt.profile, p.x, p.y, p.z, false);
 
-        if (!height.HasVmapTree())
+        if (!height.HasVmapTree() && height.GameObjects().empty())
             printf("  (no vmaps on this map - terrain is the only surface)\n");
 
-        printf("\nliquid is not modelled offline, and GameObject collision needs a live server.\n");
+        printf("\nliquid is not modelled offline, and the only gameobject collision is what --gameobject placed.\n");
         return 0;
     }
 
@@ -388,11 +497,18 @@ int main(int argc, char** argv)
         }
 
         uint32 const type = query.GetPathType();
+        char const* gameObjectNote = "placed gameobjects add no navmesh polygons: the path is the navmesh's "
+                                     "alone, and only its waypoint Z, set by UpdateAllowedPositionZ as "
+                                     "NormalizePath does, stands on them";
 
         if (opt.json)
         {
             printf("{\n");
             printf("  \"map\": %u,\n", opt.mapId);
+            PrintGameObjects(height, true);
+            if (!height.GameObjects().empty())
+                printf("  \"gameObjectNote\": \"%s\",\n", gameObjectNote);
+
             printf("  \"type\": %u,\n", type);
             printf("  \"typeHex\": \"0x%02x\",\n", type);
             printf("  \"typeNames\": \"%s\",\n", DescribePathType(type).c_str());
@@ -415,8 +531,9 @@ int main(int argc, char** argv)
         }
 
         printf("map %03u  %s\n", opt.mapId, opt.straight ? "findStraightPath" : "smooth path");
-        printf("profile      %s\n\n", opt.profile.Describe().c_str());
-        printf("from         (%.3f, %.3f, %.3f)\n", start.x, start.y, start.z);
+        printf("profile      %s\n", opt.profile.Describe().c_str());
+        PrintGameObjects(height, false);
+        printf("\nfrom         (%.3f, %.3f, %.3f)\n", start.x, start.y, start.z);
         printf("to           (%.3f, %.3f, %.3f)\n", end.x, end.y, end.z);
         printf("actual end   (%.3f, %.3f, %.3f)\n\n", query.GetActualEndPosition().x,
                query.GetActualEndPosition().y, query.GetActualEndPosition().z);
@@ -432,6 +549,9 @@ int main(int argc, char** argv)
 
         if (!query.GetNote().empty())
             printf("\nnote: %s\n", query.GetNote().c_str());
+
+        if (!height.GameObjects().empty())
+            printf("\nnote: %s\n", gameObjectNote);
 
         if (type & PATHFIND_NOT_USING_PATH)
             printf("\n0x10 is set: this is a straight line, not a navmesh path. Read the type as a\n"
@@ -472,7 +592,11 @@ int main(int argc, char** argv)
         int inSight = 0;
 
         if (opt.json)
-            printf("{\n  \"map\": %u,\n  \"points\": [\n", opt.mapId);
+        {
+            printf("{\n  \"map\": %u,\n", opt.mapId);
+            PrintGameObjects(height, true);
+            printf("  \"points\": [\n");
+        }
         else
         {
             printf("map %03u  ring around (%.3f, %.3f, %.3f)  radius %.2f  %d headings\n",
@@ -480,6 +604,8 @@ int main(int argc, char** argv)
             printf("profile      %s\n", opt.profile.Describe().c_str());
             if (opt.haveLosFrom)
                 printf("sight from   (%.3f, %.3f, %.3f)\n", opt.losFrom[0], opt.losFrom[1], opt.losFrom[2]);
+
+            PrintGameObjects(height, false);
             printf("\n  deg          x          y          z   tile   poly    dist    meshZ   settledZ%s\n",
                    opt.haveLosFrom ? "   sight" : "");
         }
@@ -554,7 +680,7 @@ int main(int argc, char** argv)
             if (opt.haveLosFrom)
                 printf(", %d/%d in sight", inSight, headings);
             printf("\n");
-            if (opt.haveLosFrom && !height.HasVmapTree())
+            if (opt.haveLosFrom && !height.HasVmapTree() && height.GameObjects().empty())
                 printf("warning: no vmap tree loaded - nothing can block, so every slot reads as sighted\n");
         }
 
@@ -584,7 +710,7 @@ int main(int argc, char** argv)
             }
 
             fprintf(stderr, "%u/%u clear\n", clearCount, total);
-            if (!height.HasVmapTree())
+            if (!height.HasVmapTree() && height.GameObjects().empty())
                 fprintf(stderr, "warning: no vmap tree loaded - nothing can block\n");
             return 0;
         }
@@ -603,21 +729,25 @@ int main(int argc, char** argv)
 
         if (opt.json)
         {
-            printf("{\n  \"map\": %u,\n  \"from\": [%.3f, %.3f, %.3f],\n  \"to\": [%.3f, %.3f, %.3f],\n"
+            printf("{\n  \"map\": %u,\n", opt.mapId);
+            PrintGameObjects(height, true);
+            printf("  \"from\": [%.3f, %.3f, %.3f],\n  \"to\": [%.3f, %.3f, %.3f],\n"
                    "  \"eye\": %.5f,\n  \"vmapTree\": %s,\n  \"inLineOfSight\": %s\n}\n",
-                   opt.mapId, opt.coords[0], opt.coords[1], opt.coords[2],
+                   opt.coords[0], opt.coords[1], opt.coords[2],
                    opt.coords[3], opt.coords[4], opt.coords[5], eye,
                    height.HasVmapTree() ? "true" : "false", clear ? "true" : "false");
             return 0;
         }
 
         printf("map %03u  line of sight\n", opt.mapId);
+        PrintGameObjects(height, false);
         printf("from       (%.3f, %.3f, %.3f) + %.5f eye\n", opt.coords[0], opt.coords[1], opt.coords[2], eye);
         printf("to         (%.3f, %.3f, %.3f) + %.5f eye\n", opt.coords[3], opt.coords[4], opt.coords[5], eye);
         printf("sight      %s\n", clear ? "CLEAR" : "BLOCKED");
-        if (!height.HasVmapTree())
+        if (!height.HasVmapTree() && height.GameObjects().empty())
             printf("warning: no vmap tree loaded - nothing can block, so CLEAR here means nothing\n");
-        printf("note: WMO and M2 only; GameObject collision needs a live server\n");
+
+        printf("note: static WMO and M2, plus the --gameobject models; other gameobjects are live server state\n");
         return 0;
     }
 
