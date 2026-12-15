@@ -29,13 +29,13 @@ Outside Docker, point `--data` at the directory holding `mmaps/`, `maps/` and `v
 ## Commands
 
 ```
-navprobe --map ID [--data DIR] <command> [flags]
+navprobe --map ID [--data DIR] [--gameobject SPEC]... <command> [flags]
 
   coverage                       navmesh params, tile counts, .map and vmap presence
   point X Y Z                    on-mesh test, snapped Z, full height breakdown
   path X1 Y1 Z1 X2 Y2 Z2         PathType mask, poly count, waypoints, length
   ring X Y Z RADIUS HEADINGS     pass/fail table around a centre
-  los X1 Y1 Z1 X2 Y2 Z2          static line of sight between two points
+  los X1 Y1 Z1 X2 Y2 Z2          line of sight between two points
   los                            same, reading 6-tuples from stdin, one verdict per line
 ```
 
@@ -45,6 +45,36 @@ player, which is what `CreateFilter` assumes for anything that is not a `Creatur
 
 `ring` is the shape that matches how the raid strategies actually compute destinations — a centre, a
 radius and N headings — so it is the fastest way to check a formation before shipping it.
+
+## Gameobjects
+
+`--gameobject DISPLAYID,X,Y,Z,O[,SCALE]`, repeatable, places a gameobject's collision model through
+the server's own `GameObjectModel` and `DynamicMapTree`, as the server places it (orientation only,
+`SCALE` default 1), always spawned and in phase. Output lists them with their world bounds (the
+`los` stdin sweep excepted), and the commands read them as `Map` does:
+
+- `point`: a `gameobject (placed)` height row; `Map::GetHeight` and the settled Z take the higher of
+  it and the static surface.
+- `ring`: settled Z likewise; `--los-from` as `los`.
+- `los`, both forms: a ray must clear the placed models too, as with `CheckGameObjectLoS` on (its
+  default).
+- `path`: waypoint Z only (see [What it does not do](#what-it-does-not-do)).
+
+There is no database: pass the spawn's position and orientation, and its template's display id and
+`size` as scale. Place the object as it is when probed: a destructible's display id changes with its
+state, and one destroyed, out of `GO_STATE_READY` (an open door) or LoS-disabled in `disables` has
+no collision, so leave it out. A display id missing from `vmaps/GameObjectModels.dtree`, a model
+that fails to load, or a zero-bounds model (the server skips it too) is an error naming it.
+
+The Lich King's platform (Arthas Precipice, GO 202078: floor and ice shards are gameobjects), spawn
+values as placeholders:
+
+```
+docker compose --profile tools run --rm ac-navprobe --map 631 \
+  --gameobject <PRECIPICE_DISPLAYID>,<X>,<Y>,<Z>,<O> \
+  --gameobject <ICESHARD_DISPLAYID>,<X>,<Y>,<Z>,<O>,<SCALE> \
+  ring <CX> <CY> <CZ> <RADIUS> 16 --los-from <BOSS_X> <BOSS_Y> <BOSS_Z>
+```
 
 ## What it mirrors
 
@@ -60,8 +90,8 @@ Ported from `src/server/game/Movement/MovementGenerators/PathGenerator.cpp`:
 - `dtQueryFilterExt`, reused rather than re-derived, so the slope cost is the real one
 
 Height follows `Map::GetHeight`, `WorldObject::GetMapHeight` and
-`WorldObject::UpdateAllowedPositionZ`, over a `.map` reader that mirrors `GridTerrainData` and the
-`VMAP::StaticMapTree` from `src/common`.
+`WorldObject::UpdateAllowedPositionZ`, over a `.map` reader that mirrors `GridTerrainData`, the
+`VMAP::StaticMapTree` from `src/common` and a `DynamicMapTree` of the placed gameobjects.
 
 ## What it does not do
 
@@ -72,9 +102,12 @@ Height follows `Map::GetHeight`, `WorldObject::GetMapHeight` and
   reports that it was ignored.
 - **Liquid, anywhere.** So `IsWaterPath` is always false, `UpdateFilter` never widens the include
   flags, and the swim branch of `UpdateAllowedPositionZ` collapses into the ground branch.
-- **GameObject collision.** The dynamic tree is live server state, so `los` misses doors and
-  destructibles. With no vmap tree it has nothing to block with and every ray reads clear; `coverage`
-  says so.
+- **Unplaced gameobjects.** The dynamic tree is live server state: height and `los` see only
+  `--gameobject` models. With no vmap tree and none placed, every ray reads clear; `coverage` says
+  so.
+- **Navmesh paths over a gameobject floor.** `path` reads the navmesh alone, which placed models add
+  no polygons to; only its waypoint Z, from `UpdateAllowedPositionZ` as in `NormalizePath`, stands
+  on them. It says so when models are placed.
 - **The Blade's Edge Arena rope snap** in `NormalizePath`.
 
 **It preloads every tile on disk.** The server only holds tiles for grids it has loaded, so navprobe

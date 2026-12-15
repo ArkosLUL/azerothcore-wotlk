@@ -94,5 +94,6 @@ private:
 };
 
 void LoadGameObjectModelList(std::string const& dataPath);
+[[nodiscard]] std::string const* GetGameObjectModelName(uint32 displayId);
 
 #endif // _GAMEOBJECT_MODEL_H
