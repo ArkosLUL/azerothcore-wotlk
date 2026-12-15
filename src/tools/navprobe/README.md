@@ -66,11 +66,12 @@ state, and one destroyed, out of `GO_STATE_READY` (an open door) or LoS-disabled
 no collision, so leave it out. A display id missing from `vmaps/GameObjectModels.dtree`, a model
 that fails to load, or a zero-bounds model (the server skips it too) is an error naming it.
 
-The Lich King's platform (Arthas Precipice, GO 202078: floor and ice shards are gameobjects), spawn
-values as placeholders:
+The Lich King's platform, spawn values as placeholders: its floor is Arthas Platform (GO 202161, a
+destructible), Arthas Precipice (GO 202078) shares its spawn, and the ice shards are gameobjects:
 
 ```
 docker compose --profile tools run --rm ac-navprobe --map 631 \
+  --gameobject <PLATFORM_DISPLAYID>,<X>,<Y>,<Z>,<O> \
   --gameobject <PRECIPICE_DISPLAYID>,<X>,<Y>,<Z>,<O> \
   --gameobject <ICESHARD_DISPLAYID>,<X>,<Y>,<Z>,<O>,<SCALE> \
   ring <CX> <CY> <CZ> <RADIUS> 16 --los-from <BOSS_X> <BOSS_Y> <BOSS_Z>
