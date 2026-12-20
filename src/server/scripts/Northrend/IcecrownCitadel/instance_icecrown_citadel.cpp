@@ -18,6 +18,7 @@
 #include "AreaDefines.h"
 #include "Chat.h"
 #include "Containers.h"
+#include "GameObjectAI.h"
 #include "Group.h"
 #include "InstanceMapScript.h"
 #include "InstanceSaveMgr.h"
@@ -127,9 +128,6 @@ enum Say
 {
     SAY_SOULS_LICH_KING_RAND_WHISPER = 5
 };
-
-// How long the Lady Deathwhisper elevator stays motionless at each end of its cycle before departing again.
-constexpr uint32 DeathwhisperElevatorDwellTime = 7 * IN_MILLISECONDS;
 
 BossBoundaryData const Boundaries =
 {
@@ -436,7 +434,6 @@ public:
             _weeklyQuestId10 = 0;
             _putricideEventProgress = 0;
             _lichKingHeroicAvailable = true;
-            _deathwhisperElevatorTimer = DeathwhisperElevatorDwellTime;
             _saurfangCampSpawned = false;
             _saurfangOutroRunning = false;
             _saurfangZeppelinDocked = false;
@@ -872,6 +869,11 @@ public:
                 case GO_SCIENTIST_ENTRANCE:
                     HandleGameObject(go->GetGUID(), _putricideEventProgress & PUTRICIDE_EVENT_FLAG_TRAP_FINISHED, go);
                     break;
+                case GO_LADY_DEATHWHISPER_ELEVATOR:
+                    if (GetBossState(DATA_LADY_DEATHWHISPER) == DONE)
+                        go->AI()->DoAction(ACTION_START_DEATHWHISPER_ELEVATOR);
+
+                    break;
                 // these 2 gates are functional only on 25man modes
                 case GO_DOODAD_ICECROWN_ROOSTPORTCULLIS_01:
                 case GO_DOODAD_ICECROWN_ROOSTPORTCULLIS_04:
@@ -1183,7 +1185,12 @@ public:
                     break;
                 case DATA_LADY_DEATHWHISPER:
                     if (state == DONE)
+                    {
+                        if (GameObject* elevator = GetGameObject(DATA_LADY_DEATHWHISPER_ELEVATOR))
+                            elevator->AI()->DoAction(ACTION_START_DEATHWHISPER_ELEVATOR);
+
                         SpawnGunship();
+                    }
                     break;
                 case DATA_ICECROWN_GUNSHIP_BATTLE:
                     if (state == DONE)
@@ -2073,34 +2080,6 @@ public:
                 << uint32(_isSindragosaIntroDone ? 1 : 0);
         }
 
-        void UpdateDeathwhisperElevator(uint32 diff)
-        {
-            GameObject* elevator = GetGameObject(DATA_LADY_DEATHWHISPER_ELEVATOR);
-            if (!elevator)
-                return;
-
-            StaticTransport* transport = elevator->ToStaticTransport();
-            if (!transport)
-                return;
-
-            // StaticTransport::Update clamps PathProgress to exactly 0 / GetPauseTime() and then freezes
-            // there while GOState matches, so these two comparisons detect "parked at a stop" exactly.
-            bool const atBottom = transport->GetGoState() == GO_STATE_READY && transport->GetPathProgress() == 0;
-            bool const atTop = transport->GetGoState() == GO_STATE_ACTIVE && transport->GetPathProgress() == transport->GetPauseTime();
-
-            // Count the dwell down only while parked, so it always starts on arrival instead of on the
-            // phase of a free-running tick. Flipping GOState sends the transport towards the other end.
-            if (!atBottom && !atTop)
-                _deathwhisperElevatorTimer = DeathwhisperElevatorDwellTime;
-            else if (_deathwhisperElevatorTimer <= diff)
-            {
-                _deathwhisperElevatorTimer = DeathwhisperElevatorDwellTime;
-                transport->SetGoState(atBottom ? GO_STATE_ACTIVE : GO_STATE_READY);
-            }
-            else
-                _deathwhisperElevatorTimer -= diff;
-        }
-
         // A Feast of Souls whispers
         void HandleLichKingWhisper()
         {
@@ -2123,9 +2102,6 @@ public:
                 _iccBuffLevel = level;
                 RefreshIccBuff();
             }
-
-            if (GetBossState(DATA_LADY_DEATHWHISPER) == DONE)
-                UpdateDeathwhisperElevator(diff);
 
             _events.Update(diff);
 
@@ -2412,7 +2388,6 @@ public:
         ObjectGuid _weeklyQuestNpcGUIDs[WeeklyNPCs];
         uint32 _putricideEventProgress;
         bool _lichKingHeroicAvailable;
-        uint32 _deathwhisperElevatorTimer;
 
         EventMap _events;
         ObjectGuid _gunshipGUID;

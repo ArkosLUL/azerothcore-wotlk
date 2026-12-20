@@ -42,6 +42,7 @@
 #include <memory>
 #include <set>
 #include <utility>
+#include <vector>
 
 class Creature;
 class GameObject;
@@ -115,6 +116,15 @@ namespace WorldPackets
     namespace Combat
     {
         class SetSheathed;
+    }
+
+    namespace Commentator
+    {
+        class CommentatorEnable;
+        class CommentatorGetMapInfo;
+        class CommentatorGetPlayerInfo;
+        class CommentatorEnterInstance;
+        class CommentatorExitInstance;
     }
 
     namespace Guild
@@ -573,6 +583,8 @@ public:
     [[nodiscard]] std::size_t GetRecvQueueBytes() const { return _recvQueueBytes.load(std::memory_order_relaxed); }
     [[nodiscard]] bool IsRecvQueueExceeded(std::size_t maxPackets, std::size_t maxBytes,
                                            std::size_t incomingBytes) const;
+    [[nodiscard]] bool ShouldRequeueDuringFarTeleport(uint16 opcode) const;
+    [[nodiscard]] bool IsFarTeleportTimedOut(time_t now, uint32 timeout) const;
     bool Update(uint32 diff, PacketFilter& updater);
 
     /// Handle the authentication waiting queue (to be completed)
@@ -1110,6 +1122,13 @@ public:                                                 // opcodes handlers
     void HandleBattlemasterJoinArena(WorldPacket& recvData);
     void HandleReportPvPAFK(WorldPacket& recvData);
 
+    // Arena commentator
+    void HandleCommentatorEnableOpcode(WorldPackets::Commentator::CommentatorEnable& packet);
+    void HandleCommentatorGetMapInfoOpcode(WorldPackets::Commentator::CommentatorGetMapInfo& packet);
+    void HandleCommentatorGetPlayerInfoOpcode(WorldPackets::Commentator::CommentatorGetPlayerInfo& packet);
+    void HandleCommentatorEnterInstanceOpcode(WorldPackets::Commentator::CommentatorEnterInstance& packet);
+    void HandleCommentatorExitInstanceOpcode(WorldPackets::Commentator::CommentatorExitInstance& packet);
+
     void HandleWardenDataOpcode(WorldPacket& recvData);
     void HandleWorldTeleportOpcode(WorldPackets::Misc::WorldTeleport& packet);
     void HandleMinimapPingOpcode(WorldPackets::Misc::MinimapPingClient& packet);
@@ -1328,6 +1347,8 @@ private:
     void LogUnprocessedTail(WorldPacket* packet);
     bool ShouldLogRejectedPacket();
     void FlushRejectedPacketLogs(bool force);
+    void FlushDeferredFarTeleportPackets();
+    void DrainDeferredFarTeleportPackets();
 
     // EnumData helpers
     bool IsLegitCharacterForAccount(ObjectGuid guid)
@@ -1382,6 +1403,7 @@ private:
     LockedQueue<WorldPacket*> _recvQueue;
     std::atomic<std::size_t> _recvQueueCount{0};
     std::atomic<std::size_t> _recvQueueBytes{0};
+    std::vector<WorldPacket*> _farTeleportDeferredPackets;
     uint32 m_currentVendorEntry;
     ObjectGuid m_currentBankerGUID;
     uint32 _offlineTime;

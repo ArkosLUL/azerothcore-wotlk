@@ -1085,6 +1085,19 @@ SocketTimeOutTime = 900000
 SocketTimeOutTimeActive = 60000
 
 #
+#    FarTeleportTimeout
+#        Description: Time (in seconds) a client has to finish loading the new map after a teleport
+#                     to another map (MSG_MOVE_WORLDPORT_ACK). For a connected client that has not done
+#                     so by then, the server finishes the teleport as if the client had answered.
+#                     Until then the character stays linked to the map it left, so that instance
+#                     cannot unload or be reset.
+#        Range:       0 or 30-4294967295. Values from 1 to 29 are rejected and the default is used.
+#        Default:     60 - (1 minute)
+#                     0  - (Disabled, wait for the client indefinitely)
+
+FarTeleportTimeout = 60
+
+#
 #    MaxOverspeedPings
 #        Description: Maximum overspeed ping count before character is disconnected.
 #        Default:     2  - (Enabled, Minimum value)
@@ -3647,7 +3660,13 @@ LFG.MaxKickCount = 2
 
 #
 #    LFG.KickPreventionTimer
-#        Description: Specify for how long players are prevented from being kicked after just joining LFG groups
+#        Description: Specify for how long players are prevented from being kicked after just joining LFG groups.
+#                     Only players with the Dungeon Cooldown aura (71328) are protected. The elapsed time is the
+#                     aura's full duration (15 minutes) minus its time left. The Dungeon Finder gives the aura when
+#                     a group forms for a random or seasonal dungeon (not with .debug lfg on), and for 150 seconds
+#                     to players who decline or leave a dungeon proposal without a longer aura, who then count as
+#                     12.5 minutes elapsed.
+#        Range:       0-900 (seconds). Higher values are rejected and the default is used.
 #        Default:     900 secs (15 minutes)
 #                     0 - Disabled
 
@@ -4346,6 +4365,21 @@ Arena.QueueAnnouncer.PlayerOnly = 0
 #                     0 - (Do not announce any information about the teams)
 
 Arena.QueueAnnouncer.Detail = 3
+
+#
+#    Arena.Commentator.Enable
+#        Description: Handle the client's built-in arena commentator mode. A player turns it on from
+#                     the client (CommentatorSetMode), then can list running arenas and enter one as a
+#                     spectator with the client's commentator camera (free camera, follow and look-at
+#                     modes). Entering uses the same checks as the .spect spectate command. The mode is
+#                     refused while in a battleground or arena as a participant, and is turned off on
+#                     login and on any map change other than entering an arena as a spectator.
+#                     When disabled, commentator mode cannot be enabled and the listing and
+#                     instance packets are ignored.
+#        Default:     0 - (Disabled)
+#                     1 - (Enabled)
+
+Arena.Commentator.Enable = 0
 
 #
 #    Arena.ArenaStartRating
